@@ -155,13 +155,13 @@ export function useSelectField<T, V extends string>(
   }
 }
 
-export function useCheckField<T>(items: T[], label: string, get: (item: T) => boolean, set: (change: Partial<T>, value: boolean) => void): Field<T> {
+export function useCheckField<T>(items: T[], label: string, get: (item: T) => boolean, set: (change: Partial<T>, value: boolean, item: T) => void): Field<T> {
   const shared = sharedValue(items, get)
   const [checked, setChecked] = useState<boolean | undefined>(shared)
   return {
     dirty: checked !== shared,
     valid: true,
-    apply: (change) => set(change, checked!),
+    apply: (change, item) => set(change, checked!, item),
     node: (
       <FormControlLabel
         control={<Checkbox size="small" checked={checked ?? false} indeterminate={checked === undefined} onChange={(e) => setChecked(e.target.checked)} />}

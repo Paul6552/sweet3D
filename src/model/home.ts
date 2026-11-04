@@ -212,6 +212,11 @@ export interface HomePiece {
   pitch?: number
   /** Dachfenster: Dach, in dessen Fläche das Möbel sitzt und das es ausschneidet. */
   roofId?: string | null
+  /**
+   * Width in cm of one model element when the model is repeated along the width instead of being
+   * stretched; not set for a normally scaled piece. See {@link modelRepeatCount} in model/furniture.ts.
+   */
+  modelRepeatWidth?: number | null
   level: string | null
 }
 

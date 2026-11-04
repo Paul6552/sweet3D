@@ -396,11 +396,13 @@ export async function measureModel(ref: string): Promise<{ width: number; height
 /**
  * Modell für ein Möbel wie in Sweet Home 3D (ModelManager): Modellrotation anwenden, dann so
  * skalieren, dass es genau width × height × depth einnimmt, unten mittig am Ursprung.
+ * With {@code repeat} > 1 that many copies share the width side by side instead of one stretched model.
  */
 export async function loadNormalizedModel(
   ref: string,
   modelRotation: number[][] | null,
   size: { width: number; height: number; depth: number },
+  repeat = 1,
 ): Promise<Object3D> {
   const source = await loadModel(ref)
   const rotated = new Group()
@@ -413,10 +415,16 @@ export async function loadNormalizedModel(
   const box = new Box3().setFromObject(rotated)
   const extent = box.getSize(new Vector3())
   const center = box.getCenter(new Vector3())
-  const scale = new Vector3(size.width / (extent.x || 1), size.height / (extent.y || 1), size.depth / (extent.z || 1))
+  const element = size.width / repeat
+  const scale = new Vector3(element / (extent.x || 1), size.height / (extent.y || 1), size.depth / (extent.z || 1))
   const normalized = new Group()
   rotated.scale.copy(scale)
   rotated.position.set(-center.x * scale.x, -box.min.y * scale.y, -center.z * scale.z)
-  normalized.add(rotated)
+  // Plain clones rather than InstancedMesh: the photo snapshot copies meshes without their instances
+  for (let i = 0; i < repeat; i++) {
+    const copy = i === repeat - 1 ? rotated : rotated.clone(true)
+    copy.position.x += (i - (repeat - 1) / 2) * element
+    normalized.add(copy)
+  }
   return normalized
 }

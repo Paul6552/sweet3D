@@ -1,6 +1,24 @@
 import type { CatalogPiece } from '../api/catalog'
 import { newId, type HomePiece } from './home'
 
+/** Upper limit of model copies per piece, so a tiny element width cannot flood the scene with meshes. */
+export const MAX_MODEL_REPEATS = 100
+
+/**
+ * Number of model elements along the width of a piece. The elements share the width evenly, so
+ * each one differs from {@code modelRepeatWidth} by the remainder only.
+ */
+export function modelRepeatCount(piece: Pick<HomePiece, 'width' | 'modelRepeatWidth'>): number {
+  const element = piece.modelRepeatWidth
+  if (!element || element <= 0) return 1
+  return Math.min(MAX_MODEL_REPEATS, Math.max(1, Math.round(piece.width / element)))
+}
+
+/** Openings, light sources and cut-outs apply to the whole piece, so these pieces cannot repeat. */
+export function canRepeatModel(piece: HomePiece): boolean {
+  return !piece.doorOrWindow && !piece.light && !piece.staircaseCutOutShape && !piece.pitch
+}
+
 /** Erzeugt ein Möbel im Projekt aus einem Katalogeintrag, zentriert auf (x, y). */
 export function pieceFromCatalog(piece: CatalogPiece, x: number, y: number): HomePiece {
   return {

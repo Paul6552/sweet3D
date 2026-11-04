@@ -24,6 +24,8 @@ export const ROOF_PROPERTY = 'sweet3d.roof'
 export const TO_ROOF_PROPERTY = 'sweet3d.toRoof'
 /** Dach, in dem ein Dachfenster sitzt. */
 export const ROOF_ID_PROPERTY = 'sweet3d.roofId'
+/** Element width of a model repeated along the width; Sweet Home 3D shows the piece stretched. */
+export const MODEL_REPEAT_WIDTH_PROPERTY = 'sweet3d.modelRepeatWidth'
 /** Dach-Niveau des Dach-Werkzeugs. */
 export const ROOF_LEVEL_PROPERTY = 'sweet3d.roofLevel'
 /** Rotation of the background image in radians; Sweet Home 3D shows it unrotated. */
@@ -368,6 +370,7 @@ async function pieceXml(
     ),
     ...(piece.libraryId ? [`    ${element('property', { name: LIBRARY_ID_PROPERTY, value: piece.libraryId })}`] : []),
     ...(piece.roofId ? [`    ${element('property', { name: ROOF_ID_PROPERTY, value: piece.roofId })}`] : []),
+    ...(piece.modelRepeatWidth ? [`    ${element('property', { name: MODEL_REPEAT_WIDTH_PROPERTY, value: piece.modelRepeatWidth })}`] : []),
     ...texture,
   ]
   return children.length === 0 ? element(name, attributes) : [`${openTag(name, attributes)}>`, ...children, `  </${name}>`].join('\n')

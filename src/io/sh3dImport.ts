@@ -23,7 +23,7 @@ import {
 import { DEFAULT_FLOOR_THICKNESS, levelElevation, sortLevels } from '../model/levels'
 import { DEFAULT_SLOPE_ANGLE } from '../model/terrain'
 import { toObserverPitch, toObserverYaw } from './sh3dCamera'
-import { BACKGROUND_ROTATION_PROPERTY, TERRAIN_PROPERTY, LIBRARIES_PROPERTY, LIBRARY_ID_PROPERTY, ROOF_ID_PROPERTY, ROOF_LEVEL_PROPERTY, ROOF_PROPERTY, TEXTURE_EXTRAS_PROPERTY, TO_ROOF_PROPERTY, type TextureExtras } from './sh3dExport'
+import { BACKGROUND_ROTATION_PROPERTY, TERRAIN_PROPERTY, LIBRARIES_PROPERTY, LIBRARY_ID_PROPERTY, MODEL_REPEAT_WIDTH_PROPERTY, ROOF_ID_PROPERTY, ROOF_LEVEL_PROPERTY, ROOF_PROPERTY, TEXTURE_EXTRAS_PROPERTY, TO_ROOF_PROPERTY, type TextureExtras } from './sh3dExport'
 
 export interface ImportResult {
   home: Home
@@ -225,6 +225,7 @@ export async function importSh3d(data: Uint8Array, catalog: CatalogPiece[], text
       ...(libraryId && { libraryId }),
       ...(num(e, 'pitch') && { pitch: num(e, 'pitch')! }),
       ...(property(e, ROOF_ID_PROPERTY) && { roofId: property(e, ROOF_ID_PROPERTY) }),
+      ...(Number(property(e, MODEL_REPEAT_WIDTH_PROPERTY)) > 0 && { modelRepeatWidth: Number(property(e, MODEL_REPEAT_WIDTH_PROPERTY)) }),
       level,
     }
     home.furniture.push(piece)

@@ -122,7 +122,8 @@ function gestureCommand(home: Home, gesture: Gesture, scale: number): HomeComman
       // Die gegenüberliegende Ecke (links oben) bleibt fest
       const [lx, ly] = toPieceLocal(piece, current)
       const width = Math.max(1, round1(lx + piece.width / 2))
-      const depth = Math.max(1, round1(ly + piece.depth / 2))
+      // A repeated model gets longer, not thicker
+      const depth = piece.modelRepeatWidth ? piece.depth : Math.max(1, round1(ly + piece.depth / 2))
       const cx = -piece.width / 2 + width / 2
       const cy = -piece.depth / 2 + depth / 2
       const cos = Math.cos(piece.angle)

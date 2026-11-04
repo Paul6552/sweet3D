@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react'
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Matrix4, Mesh, Vector3, type Material, type Object3D } from 'three'
 import { toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 import { argbToCss } from '../model/colors'
+import { modelRepeatCount } from '../model/furniture'
 import { pitchedSize } from '../model/geometry'
 import type { HomePiece, LightInfo } from '../model/home'
 import { CANDELA_PER_POWER } from './indoorLight'
@@ -25,12 +26,13 @@ interface PieceModelProps {
 export function PieceModel({ piece, selected, selectionColor, lightShadows, onSelect }: PieceModelProps) {
   const [loaded, setLoaded] = useState<{ key: string; object: Object3D | null } | null>(null)
   const { model, modelRotation, width, height, depth } = piece
-  const key = JSON.stringify([model, modelRotation, width, height, depth])
+  const repeat = modelRepeatCount(piece)
+  const key = JSON.stringify([model, modelRotation, width, height, depth, repeat])
 
   useEffect(() => {
     if (!model) return
     let cancelled = false
-    loadNormalizedModel(model, modelRotation, { width, height, depth }).then(
+    loadNormalizedModel(model, modelRotation, { width, height, depth }, repeat).then(
       (object) => !cancelled && setLoaded({ key, object }),
       // Modell fehlt (z. B. Bibliothek gelöscht): Platzhalter mit Warnfarbe statt endlos „lädt“
       () => !cancelled && setLoaded({ key, object: null }),
@@ -38,7 +40,7 @@ export function PieceModel({ piece, selected, selectionColor, lightShadows, onSe
     return () => {
       cancelled = true
     }
-  }, [key, model, modelRotation, width, height, depth])
+  }, [key, model, modelRotation, width, height, depth, repeat])
 
   const object = loaded?.key === key ? loaded.object : null
   const failed = loaded?.key === key && !loaded.object

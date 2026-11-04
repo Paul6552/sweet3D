@@ -13,6 +13,7 @@ import { dimensionLength } from '../model/geometry'
 import type { DimensionLine, HomePiece, Room, TerrainArea, Wall } from '../model/home'
 import { defaultRampAngle, isRamp } from '../model/terrain'
 import { useRoofFields } from './RoofFields'
+import { canRepeatModel } from '../model/furniture'
 import { executeCommand, useEditorStore } from '../store/editorStore'
 import { collectChanges, DEFAULT_SURFACE, degrees, useCheckField, useNumberField, useSelectField, useSurfaceField, useTextField, show, wide } from './fields'
 import { Grid } from './layout'
@@ -31,6 +32,8 @@ function usePieceFields(pieces: HomePiece[]) {
     useNumberField(pieces, t('furniture.height'), (p) => p.height, (c, v) => (c.height = v!), positive),
     useCheckField(pieces, t('furniture.visible'), (p) => p.visible, (c, v) => (c.visible = v)),
   ]
+  // The width before this dialog's changes is the element width, so ticking and widening work in one go
+  const repeat = useCheckField(pieces, t('furniture.repeatModel'), (p) => !!p.modelRepeatWidth, (c, v, p) => (c.modelRepeatWidth = v ? (p.modelRepeatWidth ?? p.width) : null))
   const name = useTextField(pieces, t('furniture.name'), (p) => p.name, (c, v) => (c.name = v), { required: true })
   const surface = useSurfaceField(
     pieces,
@@ -45,10 +48,11 @@ function usePieceFields(pieces: HomePiece[]) {
     <Grid>
       <Box sx={{ gridColumn: '1 / -1' }}>{name.node}</Box>
       {show(main)}
+      {pieces.every(canRepeatModel) && <Box sx={{ gridColumn: '1 / -1' }}>{repeat.node}</Box>}
       <Box sx={{ gridColumn: '1 / -1' }}>{surface.node}</Box>
     </Grid>
   )
-  return { fields: [name, ...main, surface], node }
+  return { fields: [name, ...main, repeat, surface], node }
 }
 
 function useWallFields(walls: Wall[]) {

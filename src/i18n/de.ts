@@ -118,6 +118,7 @@ export const de = {
     depth: 'Tiefe',
     height: 'Höhe',
     visible: 'Sichtbar',
+    repeatModel: 'Modell wiederholen statt strecken',
     empty: 'Noch keine Möbel im Projekt.',
   },
   levels: {

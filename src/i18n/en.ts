@@ -120,6 +120,7 @@ export const en: Resources = {
     depth: 'Depth',
     height: 'Height',
     visible: 'Visible',
+    repeatModel: 'Repeat model instead of stretching',
     empty: 'No furniture in this project yet.',
   },
   levels: {

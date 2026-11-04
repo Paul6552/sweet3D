@@ -2,6 +2,7 @@ import { useTheme } from '@mui/material/styles'
 import { memo, useCallback, useMemo } from 'react'
 import { Arrow, Circle, Group, Image, Label, Line, Rect, Shape, Tag, Text } from 'react-konva'
 import { argbToCss } from '../model/colors'
+import { modelRepeatCount } from '../model/furniture'
 import { backgroundImageTransform, type BackgroundImage, type Compass, type DimensionLine, type Home, type HomePiece, type Label as HomeLabel, type ObserverCamera, type Roof, type TerrainArea, type Wall } from '../model/home'
 import { dimensionLength, dimensionOffsetPoints, labelCorners, pitchedSize, pointInPolygon, polygonArea, polygonCentroid, wallPolygon, type Point } from '../model/geometry'
 import { edgeProfile, GABLE, roofModels, type RoofModel } from '../model/roofs'
@@ -278,12 +279,14 @@ const PieceShape = memo(function PieceShape({ piece, scale, stroke, selected, se
   const d = pitchedSize(piece).depth
   const inset = Math.min(w, d) * 0.12
   // Symbol wie in Sweet Home 3D mit erhaltenem Seitenverhältnis einpassen
-  const fit = image ? Math.min(w / image.width, d / image.height) : 0
+  const repeat = modelRepeatCount(piece)
+  const element = w / repeat
+  const fit = image ? Math.min(element / image.width, d / image.height) : 0
   const iw = image ? image.width * fit : 0
   const ih = image ? image.height * fit : 0
   return (
     <Group x={piece.x} y={piece.y} rotation={(piece.angle * 180) / Math.PI} listening={false}>
-      {image && <Image image={image} x={-iw / 2} y={-ih / 2} width={iw} height={ih} opacity={0.9} />}
+      {image && Array.from({ length: repeat }, (_, i) => <Image key={i} image={image} x={-w / 2 + (i + 0.5) * element - iw / 2} y={-ih / 2} width={iw} height={ih} opacity={0.9} />)}
       {pitched && <Rect x={-w / 2 + inset} y={-d / 2 + inset} width={w - 2 * inset} height={d - 2 * inset} stroke={stroke} strokeWidth={1 / scale} />}
       {!pitched &&
         piece.doorOrWindowInfo?.sashes.map((sash, i) => (

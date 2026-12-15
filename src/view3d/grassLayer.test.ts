@@ -1,7 +1,7 @@
 import { Color, Mesh, MeshStandardMaterial, Quaternion, Scene, Vector3 } from 'three'
 import { describe, expect, it } from 'vitest'
 import type { Point } from '../model/geometry'
-import { createEmptyHome, type HomePiece, type Level, type Room, type TerrainArea, type Wall } from '../model/home'
+import { createEmptyHome, type HomePiece, type Level, type Room, type Surface, type TerrainArea, type Wall } from '../model/home'
 import { DEFAULT_SLOPE_ANGLE } from '../model/terrain'
 import {
   createGrassRing,
@@ -10,6 +10,9 @@ import {
   type GrassField,
   grassFieldAt,
   grassFieldKey,
+  grassFloorIndex,
+  grassFloors,
+  grassMaskShapes,
   grassHeights,
   grassMaterial,
   grassReach,
@@ -17,6 +20,8 @@ import {
   grassRings,
   type GrassTerrain,
   grassUniforms,
+  isLawnPatch,
+  isLawnTexture,
   photoGrassMesh,
 } from './grassLayer'
 import { captureSnapshot, restoreSnapshot, storeAssets } from './photoPersist'
@@ -32,7 +37,7 @@ function home(): GrassTerrain['home'] {
     { id: 'eg', name: 'EG', elevation: 0, floorThickness: 12, height: 250, viewable: true },
     { id: 'og', name: 'OG', elevation: 262, floorThickness: 12, height: 250, viewable: true },
   ]
-  return { ...created, levels }
+  return { ...created, levels, selectedLevel: 'og' }
 }
 
 const room = (id: string, points: Point[], level: string): Room => ({ id, name: null, points, floorVisible: true, ceilingVisible: true, level }) as Room
@@ -54,6 +59,39 @@ const piece = (id: string, height: number, extra: Partial<HomePiece> = {}): Home
   ({ id, x: 1000, y: 1000, elevation: 0, angle: 0, width: 200, depth: 100, height, visible: true, doorOrWindow: false, level: 'eg', ...extra }) as HomePiece
 
 const area = (points: Point[], elevation: number): TerrainArea => ({ id: 'a', name: null, points, elevation, followLevel: null, edge: 'wall', slopeAngle: DEFAULT_SLOPE_ANGLE })
+
+const texture = (catalogId: string | null): Surface => ({ color: null, texture: { catalogId, name: 'T', image: '/t.jpg', width: 30, height: 30 } })
+const RASEN = texture('eTeks#grass')
+const PFLASTER = texture('eTeksScopia#pavement_2')
+
+describe('isLawnPatch', () => {
+  it('erkennt die Rasen-Texturen am Katalog', () => {
+    expect(isLawnTexture(RASEN)).toBe(true)
+    expect(isLawnTexture(texture('Puybaret#grass2'))).toBe(true)
+    expect(isLawnTexture(PFLASTER)).toBe(false)
+    expect(isLawnTexture(texture(null))).toBe(false)
+    expect(isLawnTexture({ color: 0xff00ff00, texture: null })).toBe(false)
+  })
+
+  it('lässt Gras auf Flächen mit Rasen wachsen und auf Flächen ohne eigene Oberfläche, wenn der Boden Rasen ist', () => {
+    expect(isLawnPatch({ surface: null }, true)).toBe(true)
+    expect(isLawnPatch({ surface: null }, false)).toBe(false)
+    expect(isLawnPatch({ surface: RASEN }, false)).toBe(true)
+    expect(isLawnPatch({ surface: PFLASTER }, true)).toBe(false)
+  })
+
+  it('zeichnet Geländeflächen mit Rasen in die Maske, auch wenn der Boden kein Rasen ist', () => {
+    const h = home()
+    const patch = (surface: Surface | null) => ({ surface, polygons: [[square(0, 0, 100)]] }) as unknown as GrassTerrain['patches'][number]
+    const terrain: GrassTerrain = { home: h, patches: [patch(null), patch(RASEN), patch(PFLASTER)], faces: [] }
+    const region = grassRegion(terrain, 256)
+    const onLawn = grassMaskShapes(terrain, region, true)
+    expect([onLawn.lawn.length, onLawn.bare.length]).toEqual([2, 1])
+    const onColor = grassMaskShapes(terrain, region, false)
+    expect([onColor.lawn.length, onColor.bare.length]).toEqual([1, 2])
+    expect(grassFieldKey(terrain, true)).not.toBe(grassFieldKey(terrain, false))
+  })
+})
 
 describe('grassBladeGeometry', () => {
   it('läuft von der Wurzel bei 0 zu einer einzelnen Spitze bei 1', () => {
@@ -107,24 +145,73 @@ describe('grassCuts', () => {
     h.rooms = [room('eg', square(0, 0, 500), 'eg'), room('balkon', square(600, 0, 300), 'og')]
     h.walls = [wall('w', [0, 0], [500, 0], 'eg'), wall('w2', [600, 0], [900, 0], 'og')]
     const cuts = grassCuts(h)
-    expect(cuts).toContainEqual(square(0, 0, 500))
-    expect(cuts).not.toContainEqual(square(600, 0, 300))
-    expect(cuts).toHaveLength(2)
+    expect(cuts.rooms).toEqual([square(0, 0, 500)])
+    expect(cuts.solids).toHaveLength(1)
   })
 
   it('nimmt Räume auf einer Terrasse in Höhe des Geschosses darüber weg', () => {
     const h = home()
     h.terrain = [area(square(-100, -100, 800), 262)]
     h.rooms = [room('og', square(0, 0, 500), 'og')]
-    expect(grassCuts(h)).toHaveLength(1)
+    expect(grassCuts(h).rooms).toHaveLength(1)
   })
 
   it('nimmt flache Möbel am Boden weg, nicht aber hohe, schwebende oder Fenster', () => {
     const h = home()
     h.furniture = [piece('deck', 10), piece('baum', 500), piece('hoch', 10, { elevation: 80 }), piece('fenster', 10, { doorOrWindow: true })]
-    const cuts = grassCuts(h)
-    expect(cuts).toHaveLength(1)
-    expect(cuts[0]).toHaveLength(4)
+    const { rooms, solids } = grassCuts(h)
+    expect(rooms).toHaveLength(0)
+    expect(solids).toHaveLength(1)
+    expect(solids[0]).toHaveLength(4)
+  })
+})
+
+describe('grassFloors', () => {
+  const lawnRoom = (id: string, points: Point[], level: string) => ({ ...room(id, points, level), floor: RASEN })
+
+  it('lässt Gras auf Raumböden mit Rasen in der Höhe des Bodens wachsen statt sie wegzunehmen', () => {
+    const h = home()
+    h.terrain = [area(square(-1000, -1000, 3000), 250)]
+    h.rooms = [lawnRoom('garten', square(0, 0, 200), 'og'), room('wohnen', square(300, 0, 500), 'og')]
+    // Floors lie 0.5 cm above their level, the blades start 0.5 cm below the given height
+    expect(grassFloors(h)).toEqual([{ points: square(0, 0, 200), height: 263 }])
+    expect(grassCuts(h).rooms).toEqual([square(300, 0, 500)])
+  })
+
+  it('übergeht Rasenböden auf ausgeblendeten Geschossen und unsichtbare Böden', () => {
+    const h = home()
+    h.rooms = [lawnRoom('dachgarten', square(0, 0, 200), 'og'), { ...lawnRoom('unsichtbar', square(300, 0, 200), 'eg'), floorVisible: false }]
+    expect(grassFloors({ ...h, selectedLevel: 'eg' })).toEqual([])
+    expect(grassFloors(h)).toHaveLength(1)
+  })
+
+  it('nimmt auf Geschossen mit Rasenboden Wände und flache Möbel weg, auch hoch über dem Gelände', () => {
+    const h = home()
+    h.rooms = [lawnRoom('dachgarten', square(0, 0, 500), 'og')]
+    h.walls = [wall('brüstung', [0, 0], [500, 0], 'og')]
+    h.furniture = [piece('liege', 20, { level: 'og', x: 200, y: 200 }), piece('tisch', 75, { level: 'og', x: 300, y: 300 })]
+    const { rooms, solids } = grassCuts(h)
+    expect(rooms).toEqual([])
+    expect(solids).toHaveLength(2)
+  })
+
+  it('ordnet jeden Texel dem Rasenboden zu, auf dem seine Mitte liegt', () => {
+    const region = { minX: 0, minY: 0, sizeX: 100, sizeY: 100, mask: [10, 10] as [number, number], heights: [2, 2] as [number, number] }
+    const index = grassFloorIndex(
+      [
+        { points: square(0, 0, 50), height: 1 },
+        { points: square(40, 0, 20), height: 2 },
+      ],
+      region,
+    )
+    const at = (i: number, j: number) => index[j * 10 + i]
+    expect(at(0, 0)).toBe(1)
+    expect(at(4, 4)).toBe(1)
+    // The later floor wins where they overlap
+    expect(at(4, 1)).toBe(2)
+    expect(at(5, 1)).toBe(2)
+    expect(at(5, 4)).toBe(0)
+    expect(at(9, 9)).toBe(0)
   })
 })
 
@@ -132,7 +219,7 @@ describe('grassFieldKey', () => {
   it('ändert sich mit flachen Möbeln, nicht aber mit hohen', () => {
     const h = home()
     h.furniture = [piece('deck', 10), piece('baum', 500)]
-    const key = (furniture: HomePiece[]) => grassFieldKey({ home: { ...h, furniture }, patches: [], faces: [] })
+    const key = (furniture: HomePiece[]) => grassFieldKey({ home: { ...h, furniture }, patches: [], faces: [] }, true)
     const before = key(h.furniture)
     expect(key([h.furniture[0], { ...h.furniture[1], x: 3000 }])).toBe(before)
     expect(key([{ ...h.furniture[0], x: 3000 }, h.furniture[1]])).not.toBe(before)
@@ -165,6 +252,9 @@ function stubField(): GrassField {
     region: { minX: -1000, minY: -1000, sizeX: 2000, sizeY: 2000, mask: [2, 1], heights: [1, 1] },
     mask: { width: 2, height: 1, data: new Uint8Array([0, 255]) },
     heights: { width: 1, height: 1, data: new Float32Array([30]) },
+    floors: new Uint8Array(2),
+    floorHeights: [],
+    outside: 1,
     top: 30,
   }
 }
@@ -176,6 +266,15 @@ describe('grassFieldAt', () => {
     expect(grassFieldAt(field, 0, 0).mask).toBeCloseTo(0.5)
     expect(grassFieldAt(field, 800, 0).mask).toBe(1)
     expect(grassFieldAt(field, 5000, 0)).toEqual({ mask: 1, height: 0 })
+    // Ground without lawn: no grass outside the region
+    expect(grassFieldAt({ ...field, outside: 0 }, 5000, 0)).toEqual({ mask: 0, height: 0 })
+  })
+
+  it('stellt die Halme auf einem Rasenboden auf dessen Höhe, ohne Übergang am Rand', () => {
+    const field = { ...stubField(), floors: new Uint8Array([0, 1]), floorHeights: [263] }
+    expect(grassFieldAt(field, 1, 0).height).toBe(263)
+    expect(grassFieldAt(field, 999, 0).height).toBe(263)
+    expect(grassFieldAt(field, -1, 0).height).toBe(30)
   })
 })
 

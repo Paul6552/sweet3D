@@ -17,6 +17,7 @@ import {
   LinearFilter,
   Quaternion,
   RedFormat,
+  RGFormat,
   ShaderChunk,
   Uint32BufferAttribute,
   UnsignedByteType,
@@ -25,8 +26,9 @@ import {
   type Texture,
   type WebGLProgramParametersWithUniforms,
 } from 'three'
-import { pieceCorners, wallPolygon, type Point } from '../model/geometry'
+import { pieceCorners, pointInPolygon, wallPolygon, type Point } from '../model/geometry'
 import type { Home, Surface } from '../model/home'
+import { visibleLevels } from '../model/levels'
 import { slopeReach, terrainHeightAt, type TerrainFace, type TerrainPatch } from '../model/terrain'
 import { LAWN_GLSL } from './groundShader'
 import type { PhotoStandIn } from './photoRender'
@@ -72,12 +74,35 @@ const HEIGHT_CELL = 20
 const HEIGHT_MAX = 320
 /** Smallest texel of the mask in cm. */
 const MASK_CELL = 2
+/** Most room floors with a lawn texture that get grass; further ones are treated as other rooms. */
+export const MAX_GRASS_FLOORS = 32
+/** Room floors lie this far above their level in the 3D view (see HomeScene), the terrain this far below. */
+const FLOOR_LIFT = 0.5 - GROUND_OFFSET
 /** Widest aspect ratio of a photo (see PHOTO_SIZES) and the margin around its view. */
 const PHOTO_ASPECT = 16 / 9
 const PHOTO_MARGIN = 1.15
 
 export function isDefaultSurface(surface: Surface | null | undefined): boolean {
   return !surface || (surface.color == null && !surface.texture)
+}
+
+/**
+ * Catalog ids of lawn textures: "Rasen" of the default catalog and "Gras" of the contributed
+ * textures of Sweet Home 3D, found in imported projects. Kept by .sh3d import and export.
+ */
+const LAWN_TEXTURES = new Set(['eTeks#grass', 'Puybaret#grass2'])
+
+/** A lawn texture chosen as a surface: grass grows there like on the default lawn. */
+export function isLawnTexture(surface: Surface | null | undefined): boolean {
+  return LAWN_TEXTURES.has(surface?.texture?.catalogId ?? '')
+}
+
+/**
+ * Whether grass grows on a terrain patch: with its own surface if that is the lawn texture,
+ * otherwise if the ground is a lawn ({@code groundLawn}: default lawn or lawn texture).
+ */
+export function isLawnPatch(patch: Pick<TerrainPatch, 'surface'>, groundLawn: boolean): boolean {
+  return isDefaultSurface(patch.surface) ? groundLawn : isLawnTexture(patch.surface)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -208,7 +233,7 @@ export function createGrassRing(ring: GrassRing, index: number, segments: number
 
 /** Terrain and house as the 3D view has them (see TerrainScene in Environment.tsx). */
 export interface GrassTerrain {
-  home: Pick<Home, 'terrain' | 'rooms' | 'walls' | 'levels' | 'furniture'>
+  home: Pick<Home, 'terrain' | 'rooms' | 'walls' | 'levels' | 'selectedLevel' | 'furniture'>
   patches: TerrainPatch[]
   faces: TerrainFace[]
 }
@@ -232,18 +257,47 @@ export interface GrassGrid {
 
 export interface GrassField {
   region: GrassRegion
-  /** 0 to 255: where grass grows. Outside the region everywhere. */
+  /** 0 to 255: where grass grows. */
   mask: GrassGrid
+  /** Mask outside the region (0 to 1): 1 where the ground is a lawn, else 0. */
+  outside: number
   /** Terrain height in cm. Outside the region 0. */
   heights: GrassGrid
-  /** Highest terrain point. */
+  /**
+   * Per texel of the mask, without filtering: 0 on the terrain, k on the k-th room floor with a
+   * lawn texture, where the blades stand at {@code floorHeights[k - 1]} instead.
+   */
+  floors: Uint8Array
+  floorHeights: number[]
+  /** Highest point grass stands on. */
   top: number
 }
 
-/** What takes the grass away (see {@link grassCuts}) and the terrain areas with their slopes, plus a margin. */
+/** Room floor with a lawn texture: grass grows on it at its height, in place of the terrain below. */
+export interface GrassFloor {
+  points: Point[]
+  /** Height in cm, like a terrain height (the blades start {@link GROUND_OFFSET} lower). */
+  height: number
+}
+
+/** Lawn floors of the rooms shown in the 3D view (the selected level and those below). */
+function lawnRooms(home: GrassTerrain['home']) {
+  const shown = new Map(visibleLevels(home).map((level) => [level?.id ?? null, level?.elevation ?? 0]))
+  return home.rooms
+    .filter((r) => r.floorVisible && r.points.length >= 3 && shown.has(r.level) && isLawnTexture(r.floor))
+    .slice(0, MAX_GRASS_FLOORS)
+    .map((room) => ({ room, height: shown.get(room.level)! + FLOOR_LIFT }))
+}
+
+export function grassFloors(home: GrassTerrain['home']): GrassFloor[] {
+  return lawnRooms(home).map(({ room, height }) => ({ points: room.points, height }))
+}
+
+/** What takes the grass away or carries it (see {@link grassCuts}) and the terrain areas with their slopes, plus a margin. */
 export function grassRegion(terrain: GrassTerrain, maskSize: number): GrassRegion {
   const { home } = terrain
-  const points: Point[] = grassCuts(home).flat()
+  const { rooms, solids } = grassCuts(home)
+  const points: Point[] = [...rooms, ...solids, ...grassFloors(home).map((f) => f.points)].flat()
   home.terrain.forEach((area, i) => {
     const reach = slopeReach(home.terrain, i)
     for (const [x, y] of area.points) points.push([x - reach, y - reach], [x + reach, y + reach])
@@ -266,53 +320,99 @@ export function grassRegion(terrain: GrassTerrain, maskSize: number): GrassRegio
   }
 }
 
+/** Outlines that take the grass away, see {@link grassCuts}. */
+export interface GrassCuts {
+  /** Rooms without lawn: lawn floors are drawn over them. */
+  rooms: Point[][]
+  /** Walls and flat furniture: drawn over lawn floors too. */
+  solids: Point[][]
+}
+
 /**
  * Outlines that take the grass away: rooms and walls whose level lies at most
  * {@link HOUSE_CLEARANCE} above the terrain (floors would show the blades, balconies higher up keep
- * the grass below them) and flat furniture lying on the terrain.
+ * the grass below them) and flat furniture lying on the terrain; on levels with lawn floors also
+ * the walls and flat furniture standing on them. Lawn floors themselves are no cuts.
  */
-export function grassCuts(home: GrassTerrain['home']): Point[][] {
+export function grassCuts(home: GrassTerrain['home']): GrassCuts {
   const elevation = (level: string | null) => home.levels.find((l) => l.id === level)?.elevation ?? 0
   const nearTerrain = (level: string | null, points: Point[], clearance: number) =>
     elevation(level) <= Math.max(...points.map((p) => terrainHeightAt(home.terrain, p))) + clearance
+  const lawn = lawnRooms(home)
+  const lawnIds = new Set(lawn.map(({ room }) => room.id))
+  const lawnLevels = new Set(lawn.map(({ room }) => room.level))
   const wallsById = new Map(home.walls.map((w) => [w.id, w]))
-  const rooms = home.rooms.filter((r) => r.points.length >= 3 && nearTerrain(r.level, r.points, HOUSE_CLEARANCE)).map((r) => r.points)
-  const walls = home.walls.map((w) => ({ wall: w, polygon: wallPolygon(w, wallsById) })).filter(({ wall, polygon }) => nearTerrain(wall.level, polygon, HOUSE_CLEARANCE))
+  const rooms = home.rooms.filter((r) => r.points.length >= 3 && !lawnIds.has(r.id) && nearTerrain(r.level, r.points, HOUSE_CLEARANCE)).map((r) => r.points)
+  const walls = home.walls
+    .map((w) => ({ wall: w, polygon: wallPolygon(w, wallsById) }))
+    .filter(({ wall, polygon }) => lawnLevels.has(wall.level) || nearTerrain(wall.level, polygon, HOUSE_CLEARANCE))
   const pieces = home.furniture.filter(
-    (p) => p.visible && !p.doorOrWindow && !p.roofId && p.height <= FLAT_PIECE && nearTerrain(p.level, [[p.x, p.y]], FLAT_PIECE - p.elevation),
+    (p) =>
+      p.visible &&
+      !p.doorOrWindow &&
+      !p.roofId &&
+      p.height <= FLAT_PIECE &&
+      ((lawnLevels.has(p.level) && p.elevation <= FLAT_PIECE) || nearTerrain(p.level, [[p.x, p.y]], FLAT_PIECE - p.elevation)),
   )
-  return [...rooms, ...walls.map((w) => w.polygon), ...pieces.map((p) => pieceCorners(p))]
+  return { rooms, solids: [...walls.map((w) => w.polygon), ...pieces.map((p) => pieceCorners(p))] }
+}
+
+/** Which lawn floor (1-based, 0 for none) each texel center of the mask lies on; later floors win. */
+export function grassFloorIndex(floors: GrassFloor[], region: GrassRegion): Uint8Array {
+  const [width, height] = region.mask
+  const index = new Uint8Array(width * height)
+  const cellX = region.sizeX / width
+  const cellY = region.sizeY / height
+  floors.forEach(({ points }, k) => {
+    const xs = points.map((p) => p[0])
+    const ys = points.map((p) => p[1])
+    const i0 = Math.max(0, Math.floor((Math.min(...xs) - region.minX) / cellX))
+    const i1 = Math.min(width - 1, Math.ceil((Math.max(...xs) - region.minX) / cellX))
+    const j0 = Math.max(0, Math.floor((Math.min(...ys) - region.minY) / cellY))
+    const j1 = Math.min(height - 1, Math.ceil((Math.max(...ys) - region.minY) / cellY))
+    for (let j = j0; j <= j1; j++) {
+      const y = region.minY + (j + 0.5) * cellY
+      for (let i = i0; i <= i1; i++) if (pointInPolygon([region.minX + (i + 0.5) * cellX, y], points)) index[j * width + i] = k + 1
+    }
+  })
+  return index
 }
 
 /**
  * Everything the mask and the height map depend on, so they are only baked again when it changes:
  * moving a chair or a lamp leaves the grass alone.
  */
-export function grassFieldKey(terrain: GrassTerrain): string {
+export function grassFieldKey(terrain: GrassTerrain, groundLawn: boolean): string {
   return JSON.stringify({
     terrain: terrain.home.terrain,
-    patches: terrain.patches.map((p) => [p.polygons, isDefaultSurface(p.surface)]),
+    patches: terrain.patches.map((p) => [p.polygons, isLawnPatch(p, groundLawn)]),
     faces: terrain.faces.map((f) => [f.a, f.b]),
     cuts: grassCuts(terrain.home),
+    floors: grassFloors(terrain.home),
   })
 }
 
-/** What the mask is drawn from: lawn patches, patches with their own surface, cuts and terrain faces. */
+/**
+ * What the mask is drawn from, in this order: lawn patches, patches with their own surface, rooms,
+ * lawn floors, walls and flat furniture, terrain faces.
+ */
 export interface GrassMaskShapes {
   lawn: MultiPolygon[]
   bare: MultiPolygon[]
-  cuts: Point[][]
+  cuts: GrassCuts
+  floors: GrassFloor[]
   /** Vertical faces: no grass along them, as the height map smooths the step over a few texels. */
   edges: [Point, Point][]
   /** Width in cm of the strip without grass along the faces. */
   edgeWidth: number
 }
 
-export function grassMaskShapes(terrain: GrassTerrain, region: GrassRegion): GrassMaskShapes {
+export function grassMaskShapes(terrain: GrassTerrain, region: GrassRegion, groundLawn: boolean): GrassMaskShapes {
   return {
-    lawn: terrain.patches.filter((p) => isDefaultSurface(p.surface)).map((p) => p.polygons),
-    bare: terrain.patches.filter((p) => !isDefaultSurface(p.surface)).map((p) => p.polygons),
+    lawn: terrain.patches.filter((p) => isLawnPatch(p, groundLawn)).map((p) => p.polygons),
+    bare: terrain.patches.filter((p) => !isLawnPatch(p, groundLawn)).map((p) => p.polygons),
     cuts: grassCuts(terrain.home),
+    floors: grassFloors(terrain.home),
     edges: terrain.faces.map((f) => [f.a, f.b]),
     edgeWidth: 2.5 * Math.max(region.sizeX / region.heights[0], region.sizeY / region.heights[1]),
   }
@@ -344,13 +444,17 @@ function sampleGrid(grid: GrassGrid, u: number, v: number): number {
   return (at(x0, y0) * (1 - fx) + at(x1, y0) * fx) * (1 - fy) + (at(x0, y1) * (1 - fx) + at(x1, y1) * fx) * fy
 }
 
-/** Mask (0 to 1) and terrain height at a plan point, as the shader reads them. */
+/** Mask (0 to 1) and the height the blades stand on at a plan point, as the shader reads them. */
 export function grassFieldAt(field: GrassField, x: number, y: number): { mask: number; height: number } {
-  const { region } = field
+  const { region, mask } = field
   const u = (x - region.minX) / region.sizeX
   const v = (y - region.minY) / region.sizeY
-  if (u < 0 || v < 0 || u > 1 || v > 1) return { mask: 1, height: 0 }
-  return { mask: sampleGrid(field.mask, u, v) / 255, height: sampleGrid(field.heights, u, v) }
+  if (u < 0 || v < 0 || u > 1 || v > 1) return { mask: field.outside, height: 0 }
+  // Nearest texel, like texelFetch
+  const i = Math.min(Math.floor(u * mask.width), mask.width - 1)
+  const j = Math.min(Math.floor(v * mask.height), mask.height - 1)
+  const floor = Math.min(field.floors[j * mask.width + i], MAX_GRASS_FLOORS)
+  return { mask: sampleGrid(mask, u, v) / 255, height: floor > 0 ? field.floorHeights[floor - 1] : sampleGrid(field.heights, u, v) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -361,7 +465,11 @@ export interface GrassUniforms {
   grassTime: { value: number }
   grassCamera: { value: Vector3 }
   grassMask: { value: Texture | null }
+  /** Mask outside the region, see {@link GrassField.outside}. */
+  grassOutside: { value: number }
   grassHeight: { value: Texture | null }
+  /** Heights of the lawn floors, see {@link GrassField.floors}. */
+  grassFloors: { value: Float32Array }
   /** minX, minY of the region and 1 / its size. */
   grassRegion: { value: Vector4 }
   /** Reach of the innermost ring: blades further away get wider. */
@@ -374,7 +482,9 @@ export function grassUniforms(): GrassUniforms {
     grassTime: { value: 0 },
     grassCamera: { value: new Vector3() },
     grassMask: { value: null },
+    grassOutside: { value: 1 },
     grassHeight: { value: null },
+    grassFloors: { value: new Float32Array(MAX_GRASS_FLOORS) },
     grassRegion: { value: new Vector4(0, 0, 1, 1) },
     grassInner: { value: 500 },
     grassTranslucency: { value: 0 },
@@ -387,7 +497,9 @@ const VERTEX_PREFIX = /* glsl */ `
 uniform float grassTime;
 uniform vec3 grassCamera;
 uniform sampler2D grassMask;
+uniform float grassOutside;
 uniform sampler2D grassHeight;
+uniform float grassFloors[${MAX_GRASS_FLOORS}];
 uniform vec4 grassRegion;
 uniform float grassInner;
 uniform float grassPeriod;
@@ -406,8 +518,16 @@ vec3 grassRoot = instanceMatrix[3].xyz;
 vec2 grassBase = grassRoot.xz + grassPeriod * floor((grassCamera.xz - grassRoot.xz) / grassPeriod + 0.5);
 vec2 grassUv = (grassBase - grassRegion.xy) * grassRegion.zw;
 bool grassInside = grassUv.x >= 0.0 && grassUv.y >= 0.0 && grassUv.x <= 1.0 && grassUv.y <= 1.0;
-float grassMaskValue = grassInside ? textureLod(grassMask, grassUv, 0.0).r : 1.0;
-float grassGround = (grassInside ? textureLod(grassHeight, grassUv, 0.0).r : 0.0) + ${f(GROUND_OFFSET)};
+float grassMaskValue = grassInside ? textureLod(grassMask, grassUv, 0.0).r : grassOutside;
+float grassGround = 0.0;
+if (grassInside) {
+  // Lawn floor of the texel, unfiltered: blades stand on it instead of the terrain
+  ivec2 grassMaskSize = textureSize(grassMask, 0);
+  ivec2 grassTexel = min(ivec2(grassUv * vec2(grassMaskSize)), grassMaskSize - 1);
+  int grassFloor = min(int(texelFetch(grassMask, grassTexel, 0).g * 255.0 + 0.5), ${MAX_GRASS_FLOORS});
+  grassGround = grassFloor > 0 ? grassFloors[grassFloor - 1] : textureLod(grassHeight, grassUv, 0.0).r;
+}
+grassGround += ${f(GROUND_OFFSET)};
 vec3 grassAnchor = vec3(grassBase.x, grassGround, grassBase.y);
 float grassDistance = distance(grassAnchor, grassCamera);
 float grassEnd = grassRadius * (0.55 + 0.45 * grassSeed.x);
@@ -648,7 +768,13 @@ export function photoGrassMesh({ rings, field, inner, time, color }: PhotoGrassI
 // Scene object
 
 function fieldTextures(field: GrassField): [DataTexture, DataTexture] {
-  const mask = new DataTexture(field.mask.data as Uint8Array, field.mask.width, field.mask.height, RedFormat, UnsignedByteType)
+  // Mask in red, filtered; the lawn floor index in green, read unfiltered
+  const pairs = new Uint8Array(2 * field.floors.length)
+  for (let i = 0; i < field.floors.length; i++) {
+    pairs[2 * i] = field.mask.data[i]
+    pairs[2 * i + 1] = field.floors[i]
+  }
+  const mask = new DataTexture(pairs, field.mask.width, field.mask.height, RGFormat, UnsignedByteType)
   const halves = new Uint16Array(field.heights.data.length)
   for (let i = 0; i < halves.length; i++) halves[i] = DataUtils.toHalfFloat(field.heights.data[i])
   const heights = new DataTexture(halves, field.heights.width, field.heights.height, RedFormat, HalfFloatType)
@@ -688,7 +814,9 @@ export class GrassLayer {
     const [mask, heights] = fieldTextures(field)
     const { region } = field
     this.uniforms.grassMask.value = mask
+    this.uniforms.grassOutside.value = field.outside
     this.uniforms.grassHeight.value = heights
+    this.uniforms.grassFloors.value.fill(0).set(field.floorHeights.slice(0, MAX_GRASS_FLOORS))
     this.uniforms.grassRegion.value.set(region.minX, region.minY, 1 / region.sizeX, 1 / region.sizeY)
     this.field = field
     this.group.visible = true

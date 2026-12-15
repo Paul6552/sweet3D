@@ -28,7 +28,7 @@ import { backgroundImageTransform, imageToPlan, planToImage, type BackgroundImag
 import { TERRAIN_EXTENT, type TerrainFace, type TerrainPatch } from '../model/terrain'
 import { type GroundUniforms, patchGroundShader } from './groundShader'
 import { Grass } from './Grass'
-import { grassReach, isDefaultSurface } from './grassLayer'
+import { grassReach, isDefaultSurface, isLawnTexture } from './grassLayer'
 import { loadImage, surfaceMaterial } from './materials'
 import { DEFAULT_ROCK, facesGeometry, groundUv, patchGeometry } from './terrainGeometry'
 import { createSky, type Daylight, GROUND_BOUNCE } from './sky'
@@ -152,6 +152,42 @@ function averageColor(image: HTMLImageElement): Color {
   return new Color().setRGB(sum[0] / count, sum[1] / count, sum[2] / count, SRGBColorSpace)
 }
 
+/** Lawn image whose average color the 3D grass takes, with the tint the lawn is drawn with. */
+interface LawnSource {
+  image: string
+  tint: string
+}
+
+/**
+ * Where the 3D grass takes its color from: the lawn of the ground (default lawn or lawn texture),
+ * otherwise the first terrain area or room floor with a lawn texture; null without any lawn.
+ */
+function lawnSource(ground: Surface, terrain: TerrainScene): LawnSource | null {
+  if (isDefaultSurface(ground)) return { image: LAWN.color, tint: LAWN.tint }
+  const surfaces = [ground, ...terrain.patches.map((p) => p.surface), ...terrain.home.rooms.map((r) => r.floor)]
+  const texture = surfaces.find((s) => isLawnTexture(s))?.texture
+  return texture ? { image: texture.image, tint: '#ffffff' } : null
+}
+
+/** Color of the 3D grass, once the lawn image has loaded. */
+function useLawnColor(source: LawnSource | null): Color | null {
+  const [loaded, setLoaded] = useState<{ key: string; color: Color } | null>(null)
+  const key = source ? `${source.image}|${source.tint}` : null
+  useEffect(() => {
+    if (!source) return
+    let cancelled = false
+    void optionalImage(source.image).then((image) => {
+      const color = image ? new Color(source.tint).multiply(averageColor(image)) : new Color(LAWN_COLOR)
+      if (!cancelled) setLoaded({ key: `${source.image}|${source.tint}`, color })
+    })
+    return () => {
+      cancelled = true
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- the key covers the source
+  }, [key])
+  return loaded && loaded.key === key ? loaded.color : null
+}
+
 /** Dark base of the ground under the 3D grass, fading out where the grass thins out. */
 function setGrassBase(material: MeshStandardMaterial, grass: GrassProfile | null) {
   const uniforms = material.userData.groundUniforms as GroundUniforms
@@ -194,7 +230,7 @@ function groundMaterial(look: GroundLook | null, anisotropy: number): MeshStanda
 
 /** Terrain of the 3D view: visible patches and vertical faces, see model/terrain.ts. */
 export interface TerrainScene {
-  home: Pick<Home, 'terrain' | 'rooms' | 'walls' | 'levels' | 'furniture'>
+  home: Pick<Home, 'terrain' | 'rooms' | 'walls' | 'levels' | 'selectedLevel' | 'furniture'>
   patches: TerrainPatch[]
   faces: TerrainFace[]
 }
@@ -205,8 +241,9 @@ export interface TerrainScene {
  * Terrain areas lie at their own height with the same look (unless they have their own surface)
  * and end in rock faces or slopes. Where the house lies below the terrain (basements, a house
  * built into a hillside) the ground has holes and then, as soil, also keeps the sun away from
- * windows below the terrain. With a {@code grass} profile the default lawn gets 3D grass near the
- * camera, standing on a darker base.
+ * windows below the terrain. With a {@code grass} profile the lawn (default lawn or a lawn texture
+ * such as "Rasen", on the ground, terrain areas or room floors) gets 3D grass near the camera; on
+ * the ground it stands on a darker base.
  */
 export function Ground({ terrain, ground = DEFAULT_GROUND, grass = null }: { terrain: TerrainScene; ground?: Surface; grass?: GrassProfile | null }) {
   const gl = useThree((s) => s.gl)
@@ -227,15 +264,12 @@ export function Ground({ terrain, ground = DEFAULT_GROUND, grass = null }: { ter
     },
     [material],
   )
-  // 3D grass only on the default lawn; its color follows the average of the lawn texture
-  const lawn = isDefaultSurface(ground) && look !== null ? look : null
-  const grassColor = useMemo(() => {
-    if (!lawn) return null
-    const color = new Color(LAWN.tint)
-    return lawn.map ? color.multiply(averageColor(lawn.map)) : new Color(LAWN_COLOR)
-  }, [lawn])
-  const showGrass = grass !== null && grassColor !== null
-  useEffect(() => setGrassBase(material, showGrass ? grass : null), [material, grass, showGrass])
+  // 3D grass only on the lawn; its color follows the average of the lawn texture
+  const groundLawn = isDefaultSurface(ground) || isLawnTexture(ground)
+  const source = useMemo(() => (grass ? lawnSource(ground, terrain) : null), [grass, ground, terrain])
+  const grassColor = useLawnColor(source)
+  const showGrass = grass !== null && source !== null && grassColor !== null
+  useEffect(() => setGrassBase(material, showGrass && groundLawn ? grass : null), [material, grass, showGrass, groundLawn])
   const meshes = useMemo(() => {
     const { home, patches, faces } = terrain
     const tops = patches.map((patch) => {
@@ -265,7 +299,7 @@ export function Ground({ terrain, ground = DEFAULT_GROUND, grass = null }: { ter
           <mesh key={`edge${i}`} geometry={edge.geometry} material={surfaceMaterial(edge.surface, ROCK_COLOR)} receiveShadow castShadow />
         ))}
       </group>
-      {showGrass && <Grass terrain={terrain} profile={grass} color={grassColor} />}
+      {showGrass && <Grass terrain={terrain} profile={grass} color={grassColor} groundLawn={groundLawn} />}
     </>
   )
 }

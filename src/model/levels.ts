@@ -2,11 +2,11 @@ import { newId, type Home, type Level } from './home'
 
 export const DEFAULT_FLOOR_THICKNESS = 12
 
-export function findLevel(home: Home, id: string | null): Level | null {
+export function findLevel(home: Pick<Home, 'levels'>, id: string | null): Level | null {
   return id ? (home.levels.find((l) => l.id === id) ?? null) : null
 }
 
-export function selectedLevel(home: Home): Level | null {
+export function selectedLevel(home: Pick<Home, 'levels' | 'selectedLevel'>): Level | null {
   return findLevel(home, home.selectedLevel)
 }
 
@@ -66,7 +66,7 @@ export function levelBelow(home: Home): Level | null {
 }
 
 /** In 3D sichtbare Ebenen: wie in Sweet Home 3D die gewählte und alle darunter. */
-export function visibleLevels(home: Home): (Level | null)[] {
+export function visibleLevels(home: Pick<Home, 'levels' | 'selectedLevel'>): (Level | null)[] {
   const current = selectedLevel(home)
   if (!current) return [null]
   return home.levels.filter((l) => l.viewable && l.elevation <= current.elevation)

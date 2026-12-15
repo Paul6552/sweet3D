@@ -335,6 +335,7 @@ export const de = {
     best: 'Beste (langsam)',
     max: 'Maximal (sehr langsam)',
     denoise: 'Rauschen entfernen',
+    brightRooms: 'Räume immer hell',
     hint: 'Berechnet ein fotorealistisches Bild der aktuellen Ansicht mit Pathtracing. Je nach Grafikkarte dauert das einige Sekunden bis Minuten.',
     preparing: 'Bereite Szene vor …',
     progress: 'Durchgang {{samples}} von {{total}}',
@@ -348,8 +349,6 @@ export const de = {
     minimize: 'Minimieren',
     background:
       'Du musst nicht warten: Das Rendering läuft im Hintergrund weiter, auch wenn du dieses Fenster minimierst. Du kannst inzwischen die Ansicht ändern und weitere Renderings hinzufügen. Den Fortschritt und die fertigen Bilder findest du oben rechts beim Symbol „Renderings“.',
-    brightRooms:
-      '„Räume immer hell (zum Einrichten)“ ist eingeschaltet: Die Räume werden von oben ausgeleuchtet, als hätten sie keine Decke. Für echtes Licht nur durch Fenster und Türen die Option beim Sonnenstand der 3D-Ansicht ausschalten.',
   },
   renderQueue: {
     title: 'Renderings',

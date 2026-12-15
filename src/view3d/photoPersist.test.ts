@@ -82,6 +82,17 @@ describe('photoPersist', () => {
     expect((second.material as unknown as { matte?: boolean }).matte).toBeUndefined()
   })
 
+  it('behält Flächen, die Sonne und Himmel durchlassen', async () => {
+    const scene = new Scene()
+    const open = new MeshStandardMaterial()
+    Object.assign(open, { castShadow: false })
+    scene.add(new Mesh(new BoxGeometry(), open), new Mesh(new BoxGeometry(), new MeshStandardMaterial()))
+
+    const [first, second] = meshes((await roundTrip(snapshotOf(scene))).scene)
+    expect((first.material as unknown as { castShadow?: boolean }).castShadow).toBe(false)
+    expect((second.material as unknown as { castShadow?: boolean }).castShadow).toBeUndefined()
+  })
+
   it('stellt Texturen samt Wiederholung wieder her und berechnet ihre Matrix', async () => {
     const pixels = new Uint8Array([255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 9, 9, 9, 255])
     const texture = new DataTexture(pixels, 2, 2, RGBAFormat, UnsignedByteType)

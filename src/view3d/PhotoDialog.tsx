@@ -14,7 +14,6 @@ import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { useBrightRoomsStore } from './brightRooms'
 import { PHOTO_SIZES, QUALITY_KEYS, SAMPLE_OPTIONS } from './photoRender'
 import { closePhotoDialog, downloadJob, enqueuePhoto, isPending, jobLabel, jobProgress, openPhotoDialog, type RenderJob, stopJob, useRenderQueue } from './renderQueue'
 
@@ -23,11 +22,13 @@ interface PhotoSettings {
   size: number
   maxSamples: number
   denoise: boolean
+  /** Rooms always bright; separate from the option of the 3D view. */
+  brightRooms: boolean
 }
 
 const SETTINGS_KEY = 'sweet3d.photoSettings'
 /** Full HD and good quality: sharp enough for most uses without long waits. */
-const DEFAULT_SETTINGS: PhotoSettings = { size: 1, maxSamples: 256, denoise: true }
+const DEFAULT_SETTINGS: PhotoSettings = { size: 1, maxSamples: 256, denoise: true, brightRooms: false }
 
 /** The settings of the last photo, so they do not have to be chosen again after a reload. */
 function loadSettings(): PhotoSettings {
@@ -38,6 +39,7 @@ function loadSettings(): PhotoSettings {
       size: typeof stored.size === 'number' && PHOTO_SIZES[stored.size] ? stored.size : DEFAULT_SETTINGS.size,
       maxSamples: typeof stored.maxSamples === 'number' && SAMPLE_OPTIONS.includes(stored.maxSamples) ? stored.maxSamples : DEFAULT_SETTINGS.maxSamples,
       denoise: typeof stored.denoise === 'boolean' ? stored.denoise : DEFAULT_SETTINGS.denoise,
+      brightRooms: typeof stored.brightRooms === 'boolean' ? stored.brightRooms : DEFAULT_SETTINGS.brightRooms,
     }
   } catch {
     return DEFAULT_SETTINGS
@@ -115,17 +117,15 @@ export function PhotoDialog() {
   const sceneAvailable = useRenderQueue((s) => s.sceneAvailable)
   const busy = useRenderQueue((s) => s.jobs.some(isPending))
   const [settings, setSettings] = useState(loadSettings)
-  const { size, maxSamples, denoise } = settings
+  const { size, maxSamples, denoise, brightRooms } = settings
   const change = (part: Partial<PhotoSettings>) => {
     const next = { ...settings, ...part }
     setSettings(next)
     saveSettings(next)
   }
-  // Acts through the scene of the 3D view (see HomeScene); only a notice here
-  const brightRooms = useBrightRoomsStore((s) => s.brightRooms)
 
   const enqueue = (show: boolean) => {
-    const id = enqueuePhoto(size, maxSamples, denoise)
+    const id = enqueuePhoto(size, maxSamples, denoise, brightRooms)
     if (id && show) openPhotoDialog(id)
     else closePhotoDialog()
   }
@@ -173,12 +173,11 @@ export function PhotoDialog() {
                 control={<Checkbox checked={denoise} onChange={(e) => change({ denoise: e.target.checked })} />}
                 label={t('photo.denoise')}
               />
+              <FormControlLabel
+                control={<Checkbox checked={brightRooms} onChange={(e) => change({ brightRooms: e.target.checked })} />}
+                label={t('photo.brightRooms')}
+              />
             </Box>
-            {brightRooms && (
-              <Alert severity="info" sx={{ mb: 2 }}>
-                {t('photo.brightRooms')}
-              </Alert>
-            )}
             <Typography color="text.secondary" sx={{ p: 4, textAlign: 'center', bgcolor: 'action.hover', borderRadius: 1 }}>
               {sceneAvailable ? t('photo.hint') : t('renderQueue.noScene')}
             </Typography>

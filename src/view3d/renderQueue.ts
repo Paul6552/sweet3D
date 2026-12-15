@@ -263,10 +263,11 @@ function previewImage({ gl, scene, camera }: SceneHandle): string | null {
  * Queues a photo of the current 3D view. Camera, sun and visible levels are captured now, so the
  * view can be changed for the next job right away. Returns the job id, or null without a 3D view.
  */
-export function enqueuePhoto(size: number, maxSamples: number, denoise: boolean): string | null {
+export function enqueuePhoto(size: number, maxSamples: number, denoise: boolean, brightRooms: boolean): string | null {
   if (!sceneHandle) return null
   const id = crypto.randomUUID()
-  const snapshot = snapshotPhotoScene(sceneHandle.scene, sceneHandle.camera)
+  const aerial = useEditorStore.getState().home?.camera.mode === 'aerial'
+  const snapshot = snapshotPhotoScene(sceneHandle.scene, sceneHandle.camera, { brightRooms, aerial })
   snapshots.set(id, snapshot)
   const added: RenderJob = {
     id,

@@ -337,6 +337,7 @@ export const en: Resources = {
     best: 'Best (slow)',
     max: 'Maximum (very slow)',
     denoise: 'Remove noise',
+    brightRooms: 'Rooms always bright',
     hint: 'Computes a photorealistic image of the current view by path tracing. Depending on your graphics card this takes a few seconds to minutes.',
     preparing: 'Preparing scene …',
     progress: 'Pass {{samples}} of {{total}}',
@@ -350,8 +351,6 @@ export const en: Resources = {
     minimize: 'Minimize',
     background:
       'No need to wait: the rendering continues in the background when you minimize this window. Meanwhile you can change the view and add more renderings. Progress and finished images are under the “Renderings” icon at the top right.',
-    brightRooms:
-      '“Rooms always bright (for furnishing)” is turned on: rooms are lit from above as if they had no ceiling. For realistic light through windows and doors only, turn it off in the sun position settings of the 3D view.',
   },
   renderQueue: {
     title: 'Renderings',

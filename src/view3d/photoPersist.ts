@@ -78,6 +78,8 @@ interface StoredMaterial {
   colors: Record<string, number[]>
   /** Invisible to the camera, see hideMatteFromCamera. */
   matte: boolean
+  /** Lets sun and sky through (bright rooms); missing in photos stored before this existed. */
+  noShadow?: boolean
 }
 
 type StoredLight =
@@ -252,7 +254,8 @@ export function captureSnapshot(snapshot: PhotoSnapshot): CapturedSnapshot {
       if ((value as Color | null)?.isColor) colors[name] = (value as Color).toArray()
     }
     const json = (material as unknown as { toJSON: (data: unknown) => StoredMaterial['json'] }).toJSON(meta)
-    result = materials.push({ json, colors, matte: Boolean((material as { matte?: boolean }).matte) }) - 1
+    const { matte, castShadow } = material as { matte?: boolean; castShadow?: boolean }
+    result = materials.push({ json, colors, matte: Boolean(matte), noShadow: castShadow === false }) - 1
     materialIndex.set(material, result)
     return result
   }
@@ -405,10 +408,11 @@ export async function restoreSnapshot(manifest: StoredSnapshot, loadAsset: (hash
     manifest.materials.map((m) => m.json),
     textures,
   )
-  const materials = manifest.materials.map(({ json, colors, matte }) => {
+  const materials = manifest.materials.map(({ json, colors, matte, noShadow }) => {
     const material = parsed[json.uuid]
     for (const [name, value] of Object.entries(colors)) (material as unknown as Record<string, Color>)[name]?.fromArray(value)
     if (matte) Object.assign(material, { matte })
+    if (noShadow) Object.assign(material, { castShadow: false })
     return material as MeshPhysicalMaterial
   })
 

@@ -54,8 +54,6 @@ const DIRECT_LIGHT = /* glsl */ `vec3 directLightContribution( vec3 worldWo, Sur
 		sampleRay.origin = rayOrigin;
 		sampleRay.direction = direction;
 		vec3 attenuatedColor;
-		// Unsichtbare Decken halten Sonne und Leuchten ganz ab, Himmelslicht nur teilweise
-		hiddenBlocksLight = isDeltaLight;
 		if (
 			hasSample &&
 			pdf > 0.0 &&
@@ -160,18 +158,15 @@ export function slimPathTracerShader(material: ShaderMaterial, scene: Object3D) 
   material.fragmentShader = source
 }
 
-/**
- * Number of random dimensions per bounce the shader reads: the library uses rand(0) to rand(16),
- * hideMatteFromCamera adds rand(17) and rand(18).
- */
-const RANDOM_DIMENSIONS = 19
+/** Number of random dimensions per bounce the shader reads: the library uses rand(0) to rand(16). */
+const RANDOM_DIMENSIONS = 17
 
 /**
  * The library sizes its table of stratified random numbers by `bounces + transmissiveBounces + 5`
  * columns, one per random dimension. With few bounces it is narrower than the dimensions the shader
  * reads (e.g. 14 for 5 + 4 bounces); reads beyond it return a constant, so the BSDF lobe choice,
- * sample directions and the passage through hidden ceilings become a fixed value per pixel. That
- * noise never averages out, however many samples are taken. Keeps the table wide enough.
+ * and sample directions become a fixed value per pixel. That noise never averages out, however
+ * many samples are taken. Keeps the table wide enough.
  */
 function widenRandomTable(material: ShaderMaterial) {
   const table = (material as ShaderMaterial & { stratifiedTexture?: { init: (count?: number, depth?: number, strata?: number) => void } })
@@ -184,43 +179,25 @@ function widenRandomTable(material: ShaderMaterial) {
   table.init = (count, depth, strata) => init(count, Math.max(depth ?? 0, RANDOM_DIMENSIONS), strata)
 }
 
-/** Höchstzahl unsichtbarer Flächen, durch die ein Strahl hindurchgeht (begrenzt die Schleife). */
+/** Most hidden surfaces a camera ray passes through (limits the loop). */
 const MAX_HIDDEN_SKIPS = 16
-/**
- * Anteil des Himmelslichts, der durch unsichtbare Decken und Ebenen fällt. Wie in der 3D-Ansicht
- * (Himmelslicht in Räumen, siehe indoorLight.ts) erhellt so nicht nur das Fensterlicht die Räume;
- * Sonne und Leuchten halten die Flächen ganz ab.
- */
-const HIDDEN_SKY_LIGHT = 0.7
 
 /**
- * Matte Materialien (Decken und Ebenen, die die 3D-Ansicht nicht zeigt, siehe photoScene) sind für
- * die Kamera unsichtbar: Der Kamerastrahl geht hindurch, auch hinter Glas. Andere Strahlen treffen
- * sie wie jede Fläche, nur Himmelslicht kommt anteilig hindurch. Im Original erscheinen matte Flächen
- * als durchsichtiges Schwarz. Setzt DIRECT_LIGHT voraus (hiddenBlocksLight).
+ * Matte materials (ceilings and levels the 3D view does not show, see photoScene) are invisible to
+ * the camera: camera rays pass through them, also behind glass. All other rays hit them like any
+ * surface, so they keep sun and sky out of the rooms. In the original, matte surfaces appear as
+ * transparent black.
  */
 function hideMatteFromCamera(source: string): string {
   const matte = /if \( material\.matte && state\.firstRay \) \{\s*gl_FragColor = vec4\( 0\.0 \);\s*break;\s*\}/
-  const shadow = /if \( ! material\.castShadow && isShadowRay \) \{\s*continue;\s*\}/
   const loop = 'for ( int i = 0; i < bounces; i ++ ) {'
-  const attenuate = 'bool attenuateHit('
-  if (
-    !matte.test(source) ||
-    !shadow.test(source) ||
-    source.split(loop).length !== 2 ||
-    source.split(attenuate).length !== 2 ||
-    !source.includes('hiddenBlocksLight = isDeltaLight')
-  ) {
-    console.warn('Pathtracer-Shader: Matte-Behandlung nicht wie erwartet gefunden, bleibt unverändert')
+  if (!matte.test(source) || source.split(loop).length !== 2) {
+    console.warn('Pathtracer shader: matte handling not found as expected, stays unchanged')
     return source
   }
-  const through = HIDDEN_SKY_LIGHT.toFixed(2)
-  return source
-    .replace(attenuate, `bool hiddenBlocksLight = false;\n\n\t${attenuate}`)
-    .replace(loop, `int hiddenSkips = 0;\n${loop}`)
-    .replace(
-      matte,
-      `if ( material.matte && hiddenSkips < ${MAX_HIDDEN_SKIPS} && ( state.firstRay || state.transmissiveRay || rand( 17 ) < ${through} ) ) {
+  return source.replace(loop, `int hiddenSkips = 0;\n${loop}`).replace(
+    matte,
+    `if ( material.matte && hiddenSkips < ${MAX_HIDDEN_SKIPS} && ( state.firstRay || state.transmissiveRay ) ) {
 
 							// skip the surface without using up a bounce or its random numbers
 							hiddenSkips ++;
@@ -230,17 +207,7 @@ function hideMatteFromCamera(source: string): string {
 							continue;
 
 						}`,
-    )
-    .replace(
-      shadow,
-      (code) => `${code}
-
-				if ( material.matte && ! hiddenBlocksLight && rand( 18 ) < ${through} ) {
-
-					continue;
-
-				}`,
-    )
+  )
 }
 
 /**

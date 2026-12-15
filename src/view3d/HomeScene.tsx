@@ -23,7 +23,7 @@ interface HomeSceneProps {
   selection: string[]
   selectionColor: string
   showCeilings: boolean
-  /** Räume immer hell: nicht gezeichnete Decken und Ebenen darüber werfen keinen Schatten. */
+  /** Rooms always bright: ceilings that are not drawn and the levels above cast no shadow. */
   brightRooms: boolean
   /** Höchstzahl der Lichtquellen von Leuchten mit Schatten. */
   lampShadows: number
@@ -47,6 +47,8 @@ SHADOW_ONLY.set(SHADOW_LAYER)
 const SHADOW_MATERIAL = new MeshBasicMaterial({ side: DoubleSide })
 /** Im Foto-Modus für die Kamera unsichtbar, hält aber Sonne und Himmel ab (siehe PhotoDialog). */
 const SHADOW_USER_DATA = { photo: 'hidden' }
+/** Visible surfaces that keep light out of the rooms; a photo with bright rooms lets it through. */
+const COVER_USER_DATA = { photoCover: true }
 
 const WALL = '#f1eee8'
 const FLOOR = '#cdb79a'
@@ -120,12 +122,12 @@ export const HomeScene = memo(function HomeScene({ home, selection, selectionCol
           <LevelScene {...sceneProps} levelId={level?.id ?? null} showCeilings={showCeilings} shadowOnly={false} />
         </group>
       ))}
-      {!brightRooms &&
-        levelsAbove(home).map((level) => (
-          <group key={level.id} position-y={level.elevation}>
-            <LevelScene {...sceneProps} levelId={level.id} showCeilings={false} shadowOnly />
-          </group>
-        ))}
+      {/* Always part of the scene: a photo needs them whatever the 3D view shows */}
+      {levelsAbove(home).map((level) => (
+        <group key={level.id} position-y={level.elevation}>
+          <LevelScene {...sceneProps} levelId={level.id} showCeilings={false} shadowOnly />
+        </group>
+      ))}
     </group>
   )
 }, sameScene)
@@ -152,7 +154,9 @@ function lampsWithShadows(home: Home, budget: number): Set<string> {
 }
 
 /** Eigenschaften eines Teils, das nur Schatten wirft. */
-const shadowOnlyProps = { layers: SHADOW_ONLY, material: SHADOW_MATERIAL, userData: SHADOW_USER_DATA, castShadow: true }
+const SHADOW_ONLY_PROPS = { layers: SHADOW_ONLY, material: SHADOW_MATERIAL, userData: SHADOW_USER_DATA, castShadow: true }
+/** With bright rooms the part casts no shadow in the 3D view, but it stays available to photos. */
+const PHOTO_ONLY_PROPS = { ...SHADOW_ONLY_PROPS, castShadow: false }
 
 /**
  * Eine Ebene. Flächen aus dem Plan (x, y) werden um +90° um die x-Achse gedreht, sodass Plan-y
@@ -179,6 +183,7 @@ function LevelScene({
   roofMeshes: Map<string, BufferGeometry>
   roofs: Map<string, RoofModel>
 }) {
+  const shadowOnlyProps = brightRooms ? PHOTO_ONLY_PROPS : SHADOW_ONLY_PROPS
   const levelWalls = useMemo(() => home.walls.filter((w) => w.level === levelId), [home.walls, levelId])
   const levelRooms = useMemo(() => home.rooms.filter((r) => r.level === levelId), [home.rooms, levelId])
   const levelFurniture = useMemo(() => home.furniture.filter((p) => p.level === levelId), [home.furniture, levelId])
@@ -286,6 +291,7 @@ function LevelScene({
                 position-y={0.5}
                 castShadow
                 receiveShadow
+                userData={COVER_USER_DATA}
                 material={surfaceMaterial(room.floor, FLOOR, selection.includes(room.id) ? selectionColor : null)}
                 onClick={(e) => selectOnClick(e, room.id, selection)}
               />
@@ -294,14 +300,14 @@ function LevelScene({
           {/* Ohne Decke in der Ansicht (Luftansicht) wirft sie trotzdem Schatten, sonst scheint die Sonne in die Räume */}
           {room.ceilingVisible &&
             (showCeilings && !shadowOnly ? (
-              <mesh geometry={ceiling} rotation-x={Math.PI / 2} position-y={height - 0.5} castShadow receiveShadow material={surfaceMaterial(room.ceiling, CEILING)} />
+              <mesh geometry={ceiling} rotation-x={Math.PI / 2} position-y={height - 0.5} castShadow receiveShadow userData={COVER_USER_DATA} material={surfaceMaterial(room.ceiling, CEILING)} />
             ) : (
-              !brightRooms && <mesh geometry={ceiling} rotation-x={Math.PI / 2} position-y={height - 0.5} {...shadowOnlyProps} />
+              <mesh geometry={ceiling} rotation-x={Math.PI / 2} position-y={height - 0.5} {...shadowOnlyProps} />
             ))}
         </group>
       ))}
 
-      {!brightRooms && roof && <mesh geometry={roof} rotation-x={Math.PI / 2} position-y={height - 0.5} {...shadowOnlyProps} />}
+      {roof && <mesh geometry={roof} rotation-x={Math.PI / 2} position-y={height - 0.5} {...shadowOnlyProps} />}
 
       {levelRoofs.map((r) => {
         const geometry = roofMeshes.get(r.id)
@@ -314,6 +320,7 @@ function LevelScene({
             geometry={geometry}
             castShadow
             receiveShadow
+            userData={COVER_USER_DATA}
             material={roofMaterials(r, selection.includes(r.id) ? selectionColor : null)}
             onClick={(e) => selectOnClick(e, r.id, selection)}
           />

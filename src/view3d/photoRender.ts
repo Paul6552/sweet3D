@@ -39,7 +39,7 @@ import { DenoiseMaterial, WebGLPathTracer } from 'three-gpu-pathtracer'
 import { ParallelMeshBVHWorker } from 'three-mesh-bvh/worker'
 import { compileOnce, slimPathTracerShader } from './pathTracerShader'
 import { createSky, GROUND_BOUNCE } from './sky'
-import { currentExposure } from './eyeAdaptation'
+import { adaptedExposure, MAX_EXPOSURE } from './eyeAdaptation'
 import { INDOOR_GLSL, indoorUniforms } from './indoorLight'
 
 /** Scene, camera and renderer of the 3D view at the moment a photo is requested. */
@@ -71,6 +71,11 @@ const HIDDEN_BUDGET_MS = 250
 const START_TILE_PIXELS = 64 * 64
 /** Share of the model color in the tint of glass; the rest is colorless. */
 const GLASS_TINT = 0.15
+/**
+ * Extra adaptation of darkened rooms in aerial photos. The indoor light maps estimate rooms brighter
+ * than path tracing finds them, so the adaptation made for the 3D view alone leaves them nearly black.
+ */
+const ROOM_GAIN = 4
 /** Color of the hidden ceilings and levels above, which reflect light into the room. */
 const CEILING = '#fafafa'
 
@@ -159,8 +164,9 @@ function snapshotIndoor(): IndoorUniforms {
     indoorSize: { value: u.indoorSize.value.clone() },
     indoorLevels: { value: u.indoorLevels.value.map((v) => v.clone()) },
     indoorCount: { value: u.indoorCount.value },
-    indoorEnabled: { value: u.indoorEnabled.value },
-    indoorAdapt: { value: u.indoorAdapt.value },
+    // What the photo asks for, whatever the 3D view is set to right now
+    indoorEnabled: { value: 1 },
+    indoorAdapt: { value: 1 },
   }
 }
 
@@ -169,6 +175,14 @@ function snapshotIndoor(): IndoorUniforms {
  * part's userData: built for the photo camera and added to the snapshot in world space.
  */
 export type PhotoStandIn = (camera: Camera) => Mesh | null
+
+/** How a photo is lit; independent of the settings of the 3D view. */
+export interface PhotoLighting {
+  /** Rooms always bright: sun and sky reach the rooms through ceilings and roofs. */
+  brightRooms: boolean
+  /** Taken from the aerial view: each room is adapted on its own instead of the camera's position. */
+  aerial: boolean
+}
 
 /** Everything a queued photo needs, captured when it is requested and independent of the live view. */
 export interface PhotoSnapshot {
@@ -188,7 +202,7 @@ export interface PhotoSnapshot {
  * materials shared, glass as a thin transmissive pane), sun and lamps. The sky comes from a cube
  * environment that the path tracer samples itself, see {@link renderPhoto}.
  */
-export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSnapshot {
+export function snapshotPhotoScene(source: Scene, sourceCamera: Camera, { brightRooms, aerial }: PhotoLighting): PhotoSnapshot {
   const scene = new ThreeScene()
   const glass = new Map<Material, Material>()
   const toPhoto = (m: Material) => {
@@ -202,6 +216,16 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
       Object.assign(physical, { transmission: 1, opacity: 1, transparent: false, roughness: 0, metalness: 0, thickness: 0 })
       result = physical
       glass.set(m, result)
+    }
+    return result
+  }
+  // Stay visible but let sun and sky through; a copy, the materials are shared with walls etc.
+  const open = new Map<Material, Material>()
+  const toOpen = (m: Material) => {
+    let result = open.get(m)
+    if (!result) {
+      result = Object.assign(m.clone(), { castShadow: false })
+      open.set(m, result)
     }
     return result
   }
@@ -223,6 +247,8 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
       standIns.push(replacement)
     }
     if (object.userData.photo === false) return
+    // Bright rooms have no hidden ceilings
+    if (brightRooms && object.userData.photo === 'hidden') return
     if (object instanceof Mesh) {
       // Parts that only cast shadows in the 3D view: ceilings in the aerial view and levels above
       const parts: [BufferGeometry, Material][] =
@@ -232,7 +258,7 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
             ? groupParts(object.geometry, object.material, split)
             : [[object.geometry, object.material as Material]]
       for (const [geometry, material] of parts) {
-        const copy = new Mesh(geometry, toPhoto(material))
+        const copy = new Mesh(geometry, brightRooms && object.userData.photoCover ? toOpen(material) : toPhoto(material))
         copy.matrixAutoUpdate = false
         copy.matrix.copy(object.matrixWorld)
         scene.add(copy)
@@ -253,7 +279,7 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
   const perspective = sourceCamera as PerspectiveCamera
   const position = new Vector3().setFromMatrixPosition(sourceCamera.matrixWorld)
   if (position.length() === 0) position.set(0, 500, 500)
-  const indoor = indoorUniforms.indoorAdapt.value > 0 ? snapshotIndoor() : null
+  const indoor = aerial && !brightRooms ? snapshotIndoor() : null
   return {
     scene,
     sunDirection,
@@ -266,10 +292,11 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
       far: perspective.far,
     },
     // Adapted to interiors like the 3D view (observer); per room in the aerial view, see indoor
-    exposure: currentExposure(),
+    exposure: aerial || brightRooms ? 1 : adaptedExposure(position),
     indoor,
     dispose: () => {
       glass.forEach((m) => m.dispose())
+      open.forEach((m) => m.dispose())
       standIns.forEach((mesh) => {
         mesh.geometry.dispose()
         ;(mesh.material as Material).dispose()
@@ -336,7 +363,12 @@ function adaptationImage(renderer: WebGLRenderer, scene: ThreeScene, camera: Cam
         vec3 n = dot( vWorldNormal, vWorldNormal ) > 0.0 ? normalize( vWorldNormal ) * ( gl_FrontFacing ? 1.0 : - 1.0 ) : vec3( 0.0 );
         vec2 uv;
         float factor = 1.0;
-        if ( indoorUv( vWorld + n * 15.0, uv ) ) factor = mix( 1.0, texture2D( indoorRooms, uv ).g, indoorAdapt );
+        if ( indoorUv( vWorld + n * 15.0, uv ) ) {
+          float room = texture2D( indoorRooms, uv ).g;
+          // Rooms with a factor of 1 are as bright as outdoors and stay that way
+          if ( room > 1.0 ) room = min( room * ${ROOM_GAIN.toFixed(1)}, ${MAX_EXPOSURE.toFixed(1)} );
+          factor = mix( 1.0, room, indoorAdapt );
+        }
         gl_FragColor = vec4( factor, 0.0, 0.0, 1.0 );
       }`,
   })

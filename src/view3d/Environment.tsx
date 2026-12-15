@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   CircleGeometry,
   ClampToEdgeWrapping,
+  Color,
   CubeCamera,
   HalfFloatType,
   Mesh,
@@ -26,9 +27,12 @@ import { clipping } from '../model/clipping'
 import { backgroundImageTransform, imageToPlan, planToImage, type BackgroundImage, type Home, type Surface } from '../model/home'
 import { TERRAIN_EXTENT, type TerrainFace, type TerrainPatch } from '../model/terrain'
 import { type GroundUniforms, patchGroundShader } from './groundShader'
+import { Grass } from './Grass'
+import { grassReach, isDefaultSurface } from './grassLayer'
 import { loadImage, surfaceMaterial } from './materials'
 import { DEFAULT_ROCK, facesGeometry, groundUv, patchGeometry } from './terrainGeometry'
 import { createSky, type Daylight, GROUND_BOUNCE } from './sky'
+import type { GrassProfile } from './quality'
 
 /** Default lawn from the texture catalog of Sweet Home 3D; tile larger than in the catalog so the pattern does not repeat from afar. */
 const LAWN = { color: '/catalog/resources/textures/grass.jpg', tile: 200, tint: '#dfe6cf' }
@@ -135,6 +139,25 @@ async function groundLook(ground: Surface): Promise<GroundLook> {
   return { color: LAWN.tint, map, normal: null, roughness: null, tile: [LAWN.tile, LAWN.tile], variation: 1 }
 }
 
+/** Average color of an image (linear), from a strongly reduced copy. */
+function averageColor(image: HTMLImageElement): Color {
+  const size = 16
+  const canvas = new OffscreenCanvas(size, size)
+  const context = canvas.getContext('2d', { willReadFrequently: true })!
+  context.drawImage(image, 0, 0, size, size)
+  const pixels = context.getImageData(0, 0, size, size).data
+  const sum = [0, 0, 0]
+  for (let i = 0; i < pixels.length; i += 4) for (let c = 0; c < 3; c++) sum[c] += pixels[i + c]
+  const count = (255 * pixels.length) / 4
+  return new Color().setRGB(sum[0] / count, sum[1] / count, sum[2] / count, SRGBColorSpace)
+}
+
+/** Dark base of the ground under the 3D grass, fading out where the grass thins out. */
+function setGrassBase(material: MeshStandardMaterial, grass: GrassProfile | null) {
+  const uniforms = material.userData.groundUniforms as GroundUniforms
+  uniforms.groundGrass.value = grass ? [grass.radius * 0.6, grassReach(grass) * 0.35, 0.5] : [0, 1, 0]
+}
+
 function groundMaterial(look: GroundLook | null, anisotropy: number): MeshStandardMaterial {
   const texture = (image: HTMLImageElement | null, color: boolean) => {
     if (!image || !look) return null
@@ -161,7 +184,9 @@ function groundMaterial(look: GroundLook | null, anisotropy: number): MeshStanda
     groundTile: { value: look?.tile ?? [100, 100] },
     groundVariation: { value: look?.variation ?? 0.5 },
     groundFade: { value: [1500, 30000] },
+    groundGrass: { value: [0, 1, 0] },
   }
+  material.userData.groundUniforms = uniforms
   material.onBeforeCompile = (shader) => patchGroundShader(shader, uniforms)
   material.customProgramCacheKey = () => 'ground'
   return material
@@ -169,12 +194,10 @@ function groundMaterial(look: GroundLook | null, anisotropy: number): MeshStanda
 
 /** Terrain of the 3D view: visible patches and vertical faces, see model/terrain.ts. */
 export interface TerrainScene {
-  home: Pick<Home, 'terrain' | 'rooms' | 'walls'>
+  home: Pick<Home, 'terrain' | 'rooms' | 'walls' | 'levels' | 'furniture'>
   patches: TerrainPatch[]
   faces: TerrainFace[]
 }
-
-const isDefaultSurface = (surface: Surface | null | undefined) => !surface || (surface.color == null && !surface.texture)
 
 /**
  * Ground up to the horizon just below the terrain, fixed at the origin so the pattern does not
@@ -182,9 +205,10 @@ const isDefaultSurface = (surface: Surface | null | undefined) => !surface || (s
  * Terrain areas lie at their own height with the same look (unless they have their own surface)
  * and end in rock faces or slopes. Where the house lies below the terrain (basements, a house
  * built into a hillside) the ground has holes and then, as soil, also keeps the sun away from
- * windows below the terrain.
+ * windows below the terrain. With a {@code grass} profile the default lawn gets 3D grass near the
+ * camera, standing on a darker base.
  */
-export function Ground({ terrain, ground = DEFAULT_GROUND }: { terrain: TerrainScene; ground?: Surface }) {
+export function Ground({ terrain, ground = DEFAULT_GROUND, grass = null }: { terrain: TerrainScene; ground?: Surface; grass?: GrassProfile | null }) {
   const gl = useThree((s) => s.gl)
   const [look, setLook] = useState<GroundLook | null>(null)
   const key = JSON.stringify(ground)
@@ -203,6 +227,15 @@ export function Ground({ terrain, ground = DEFAULT_GROUND }: { terrain: TerrainS
     },
     [material],
   )
+  // 3D grass only on the default lawn; its color follows the average of the lawn texture
+  const lawn = isDefaultSurface(ground) && look !== null ? look : null
+  const grassColor = useMemo(() => {
+    if (!lawn) return null
+    const color = new Color(LAWN.tint)
+    return lawn.map ? color.multiply(averageColor(lawn.map)) : new Color(LAWN_COLOR)
+  }, [lawn])
+  const showGrass = grass !== null && grassColor !== null
+  useEffect(() => setGrassBase(material, showGrass ? grass : null), [material, grass, showGrass])
   const meshes = useMemo(() => {
     const { home, patches, faces } = terrain
     const tops = patches.map((patch) => {
@@ -223,14 +256,17 @@ export function Ground({ terrain, ground = DEFAULT_GROUND }: { terrain: TerrainS
   }, [terrain])
   useEffect(() => () => [...meshes.tops, ...meshes.edges].forEach((m) => m.geometry.dispose()), [meshes])
   return (
-    <group rotation-x={-Math.PI / 2} position-y={-0.5}>
-      {meshes.tops.map((top, i) => (
-        <mesh key={i} geometry={top.geometry} material={top.surface ? surfaceMaterial(top.surface, LAWN_COLOR) : material} receiveShadow castShadow={top.castShadow} />
-      ))}
-      {meshes.edges.map((edge, i) => (
-        <mesh key={`edge${i}`} geometry={edge.geometry} material={surfaceMaterial(edge.surface, ROCK_COLOR)} receiveShadow castShadow />
-      ))}
-    </group>
+    <>
+      <group rotation-x={-Math.PI / 2} position-y={-0.5}>
+        {meshes.tops.map((top, i) => (
+          <mesh key={i} geometry={top.geometry} material={top.surface ? surfaceMaterial(top.surface, LAWN_COLOR) : material} receiveShadow castShadow={top.castShadow} />
+        ))}
+        {meshes.edges.map((edge, i) => (
+          <mesh key={`edge${i}`} geometry={edge.geometry} material={surfaceMaterial(edge.surface, ROCK_COLOR)} receiveShadow castShadow />
+        ))}
+      </group>
+      {showGrass && <Grass terrain={terrain} profile={grass} color={grassColor} />}
+    </>
   )
 }
 

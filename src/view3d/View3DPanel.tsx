@@ -335,7 +335,12 @@ export function View3DPanel() {
             <IndoorLighting home={geometry} light={light} bright={brightRooms} adapt={mode === 'aerial'} />
             <EyeAdaptation light={light} enabled={mode === 'observer' && !brightRooms} />
             {mode === 'aerial' ? <AerialCamera bounds={bounds} fitRequest={fitRequest} /> : <ObserverCameraRig />}
-            <Ground terrain={terrain} ground={home.environment.ground} />
+            {/* An aerial image on the ground replaces the lawn, so it gets no grass */}
+            <Ground
+              terrain={terrain}
+              ground={home.environment.ground}
+              grass={home.environment.backgroundImage && home.environment.backgroundImageOnGround ? null : profile.grass}
+            />
             {home.environment.backgroundImage && home.environment.backgroundImageOnGround && (
               <AerialGround backgroundImage={home.environment.backgroundImage} terrain={terrain} />
             )}

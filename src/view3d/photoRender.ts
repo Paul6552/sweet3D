@@ -164,6 +164,12 @@ function snapshotIndoor(): IndoorUniforms {
   }
 }
 
+/**
+ * Static stand-in for an animated part of the 3D view (the 3D grass), set as `photoStandIn` in the
+ * part's userData: built for the photo camera and added to the snapshot in world space.
+ */
+export type PhotoStandIn = (camera: Camera) => Mesh | null
+
 /** Everything a queued photo needs, captured when it is requested and independent of the live view. */
 export interface PhotoSnapshot {
   /** Meshes in world space and lights; the sky environment is added per render. */
@@ -207,7 +213,15 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
   source.updateMatrixWorld(true)
   // Sun position as in the 3D view: direction from the sun to the target
   const sunDirection = new Vector3(0, 1, 0)
+  // Static stand-ins for animated parts (3D grass), built for the photo camera
+  const standIns: Mesh[] = []
   source.traverseVisible((object) => {
+    const standIn = object.userData.photoStandIn as PhotoStandIn | undefined
+    const replacement = standIn?.(sourceCamera)
+    if (replacement) {
+      scene.add(replacement)
+      standIns.push(replacement)
+    }
     if (object.userData.photo === false) return
     if (object instanceof Mesh) {
       // Parts that only cast shadows in the 3D view: ceilings in the aerial view and levels above
@@ -256,6 +270,10 @@ export function snapshotPhotoScene(source: Scene, sourceCamera: Camera): PhotoSn
     indoor,
     dispose: () => {
       glass.forEach((m) => m.dispose())
+      standIns.forEach((mesh) => {
+        mesh.geometry.dispose()
+        ;(mesh.material as Material).dispose()
+      })
       hidden.dispose()
       split.forEach((parts) => parts.forEach((g) => g.dispose()))
       indoor?.indoorMap.value.dispose()

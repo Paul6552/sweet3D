@@ -6,14 +6,15 @@ import DialogContent from '@mui/material/DialogContent'
 import DialogTitle from '@mui/material/DialogTitle'
 import Divider from '@mui/material/Divider'
 import Typography from '@mui/material/Typography'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { HomeCommand } from '../model/commands'
 import { dimensionLength } from '../model/geometry'
 import type { DimensionLine, HomePiece, Room, TerrainArea, Wall } from '../model/home'
 import { defaultRampAngle, isRamp } from '../model/terrain'
 import { useRoofFields } from './RoofFields'
-import { canRepeatModel } from '../model/furniture'
+import { canRepeatModel, naturalElementWidth } from '../model/furniture'
+import { modelAspect } from '../view3d/modelLoader'
 import { executeCommand, useEditorStore } from '../store/editorStore'
 import { collectChanges, DEFAULT_SURFACE, degrees, useCheckField, useNumberField, useSelectField, useSurfaceField, useTextField, show, wide } from './fields'
 import { Grid } from './layout'
@@ -32,8 +33,21 @@ function usePieceFields(pieces: HomePiece[]) {
     useNumberField(pieces, t('furniture.height'), (p) => p.height, (c, v) => (c.height = v!), positive),
     useCheckField(pieces, t('furniture.visible'), (p) => p.visible, (c, v) => (c.visible = v)),
   ]
-  // The width before this dialog's changes is the element width, so ticking and widening work in one go
-  const repeat = useCheckField(pieces, t('furniture.repeatModel'), (p) => !!p.modelRepeatWidth, (c, v, p) => (c.modelRepeatWidth = v ? (p.modelRepeatWidth ?? p.width) : null))
+  // Models are cached by the 3D view, so the proportions are known long before the dialog is applied
+  const [aspects, setAspects] = useState<Record<string, number | null>>({})
+  useEffect(() => {
+    let cancelled = false
+    void Promise.all(pieces.map(async (p) => [p.id, p.model ? await modelAspect(p.model, p.modelRotation).catch(() => null) : null] as const)).then(
+      (entries) => !cancelled && setAspects(Object.fromEntries(entries)),
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [pieces])
+  // The element width comes from the model, as the piece may be stretched already; c.height is a change from this dialog
+  const repeat = useCheckField(pieces, t('furniture.repeatModel'), (p) => !!p.modelRepeatWidth, (c, v, p) => {
+    c.modelRepeatWidth = v ? (p.modelRepeatWidth ?? naturalElementWidth(c.height ?? p.height, aspects[p.id], p.width)) : null
+  })
   const name = useTextField(pieces, t('furniture.name'), (p) => p.name, (c, v) => (c.name = v), { required: true })
   const surface = useSurfaceField(
     pieces,

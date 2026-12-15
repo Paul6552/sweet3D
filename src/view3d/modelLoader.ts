@@ -393,6 +393,24 @@ export async function measureModel(ref: string): Promise<{ width: number; height
   return { width: size.x, height: size.y, depth: size.z, meters: /\.(gltf|glb)$/i.test(ref) }
 }
 
+/** Clone of the model with the model rotation applied, wrapped in a group that can be scaled. */
+async function rotatedModel(ref: string, modelRotation: number[][] | null): Promise<Group> {
+  const rotated = new Group()
+  const clone = (await loadModel(ref)).clone(true)
+  if (modelRotation) {
+    const [[a, b, c], [d, e, f], [g, h, i]] = modelRotation
+    clone.applyMatrix4(new Matrix4().set(a, b, c, 0, d, e, f, 0, g, h, i, 0, 0, 0, 0, 1))
+  }
+  rotated.add(clone)
+  return rotated
+}
+
+/** Width / height of the model as it stands in a piece; {@code null} for a model without height. */
+export async function modelAspect(ref: string, modelRotation: number[][] | null): Promise<number | null> {
+  const extent = new Box3().setFromObject(await rotatedModel(ref, modelRotation)).getSize(new Vector3())
+  return extent.y > 0 ? extent.x / extent.y : null
+}
+
 /**
  * Modell für ein Möbel wie in Sweet Home 3D (ModelManager): Modellrotation anwenden, dann so
  * skalieren, dass es genau width × height × depth einnimmt, unten mittig am Ursprung.
@@ -404,14 +422,7 @@ export async function loadNormalizedModel(
   size: { width: number; height: number; depth: number },
   repeat = 1,
 ): Promise<Object3D> {
-  const source = await loadModel(ref)
-  const rotated = new Group()
-  const clone = source.clone(true)
-  if (modelRotation) {
-    const [[a, b, c], [d, e, f], [g, h, i]] = modelRotation
-    clone.applyMatrix4(new Matrix4().set(a, b, c, 0, d, e, f, 0, g, h, i, 0, 0, 0, 0, 1))
-  }
-  rotated.add(clone)
+  const rotated = await rotatedModel(ref, modelRotation)
   const box = new Box3().setFromObject(rotated)
   const extent = box.getSize(new Vector3())
   const center = box.getCenter(new Vector3())

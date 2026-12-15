@@ -14,6 +14,16 @@ export function modelRepeatCount(piece: Pick<HomePiece, 'width' | 'modelRepeatWi
   return Math.min(MAX_MODEL_REPEATS, Math.max(1, Math.round(piece.width / element)))
 }
 
+/**
+ * Element width that keeps the proportions of the model at the given height, independent of how far
+ * the piece is stretched already. {@code aspect} is model width / model height; without a usable
+ * one (model not loaded, flat model) the current width is the best guess.
+ */
+export function naturalElementWidth(height: number, aspect: number | null | undefined, fallback: number): number {
+  const width = height * (aspect ?? 0)
+  return Number.isFinite(width) && width > 0 ? Math.round(width * 10) / 10 : fallback
+}
+
 /** Openings, light sources and cut-outs apply to the whole piece, so these pieces cannot repeat. */
 export function canRepeatModel(piece: HomePiece): boolean {
   return !piece.doorOrWindow && !piece.light && !piece.staircaseCutOutShape && !piece.pitch
